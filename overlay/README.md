@@ -50,6 +50,22 @@ Items that both sources rank highly come first. The Bilibili wiki's Chinese
 names are matched to English ones through the
 [EN wiki](https://azurlane.koumakan.jp) equipment table.
 
+## Fleet tab
+
+Tap a stage in the game and the overlay switches to the **Fleet** tab with
+a suggested 3 vanguard + 3 main fleet for it, plus backups. Picks use
+REGAL's rating for that kind of content (Chapter 14, Chapter 15/16, event
+EX, ...), then damage against the enemy armor you choose. Event stages
+other than EX use Chapter 14 ratings as a guide. Click a ship to see its gear.
+
+By default it assumes you own every ship. To limit picks to your own ships,
+open **My dock**, press Start, scroll through your Dock in the game, then
+tick "Only ships in my dock".
+
+The log, cached gear data and your dock list live in
+`%LOCALAPPDATA%\al-overlay` (with Microsoft Store Python, under
+`%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.12_...\LocalCache\Local\al-overlay`).
+
 ## Where the data comes from
 
 `gear/gear.json` is rebuilt every 6 hours by the "Sync best-in-slot gear

@@ -211,3 +211,16 @@ def find_stage(lines):
             title = re.sub(r"^\S{1,2}\s+", "", title)  # drop the garbled code
             return "?", title or None
     return "?", None
+
+
+def stage_code_from_title(text):
+    """Stage code from the enlarged title strip, e.g. "D3 Onward, Together".
+
+    OCR tends to read D as 0 and B as 8 in this font."""
+    m = re.match(r"^\W*(\d{1,2}-\d|EX\d*|SP\d*|[0O8A-D]\d)\b", (text or "").strip(), re.I)
+    if not m:
+        return None
+    code = m.group(1).upper()
+    if "-" not in code and len(code) == 2 and code[0] in "0O8":
+        code = {"0": "D", "O": "D", "8": "B"}[code[0]] + code[1]
+    return code

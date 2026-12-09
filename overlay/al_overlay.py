@@ -55,6 +55,7 @@ DEFAULT_CONFIG = {
     "name_region": [0.0, 0.0, 0.55, 0.35],
     # Part of the window holding a stage info popup (stage code + "Win conditions").
     "stage_region": [0.0, 0.0, 1.0, 0.65],
+    "stage_title_region": [0.19, 0.2, 0.40, 0.275],
     # Follow the game: show the window when the emulator opens, hide it when
     # it closes, and switch ships as you browse their Details screens.
     "auto_watch": True,
@@ -364,6 +365,15 @@ def watch_thread(cfg, index, events):
                 except Exception:  # noqa: BLE001
                     stage_lines = []
                 code, title = fleet.find_stage(stage_lines)
+                if code == "?":
+                    # The code's font is small; read the title strip on its own,
+                    # in colour and enlarged, which recovers it most of the time.
+                    try:
+                        strip = capture_window(hwnd, cfg["stage_title_region"])
+                        strip = strip.resize((strip.width * 3, strip.height * 3))
+                        code = fleet.stage_code_from_title(" ".join(ocr_lines(strip))) or "?"
+                    except Exception:  # noqa: BLE001
+                        pass
                 if code and code != last_stage:
                     events.put(("stage", (code, title)))
                 last_stage = code
@@ -432,6 +442,9 @@ class Overlay:
         style = ttk.Style(root)
         style.theme_use("clam")
         style.configure("TCombobox", fieldbackground="#2a2c36", background="#2a2c36", foreground=FG)
+        style.map("TCombobox", fieldbackground=[("readonly", "#2a2c36")],
+                  foreground=[("readonly", FG)], selectbackground=[("readonly", "#2a2c36")],
+                  selectforeground=[("readonly", FG)])
 
         top = tk.Frame(root, bg=BG)
         top.pack(fill="x", padx=8, pady=(8, 4))
@@ -475,10 +488,10 @@ class Overlay:
         self.title.pack(fill="x")
         self.body = tk.Frame(gear_tab, bg=BG)
         self.body.pack(fill="both", expand=True, pady=4)
-        self.build_fleet_tab()
-        self.build_dock_tab()
         self.status = tk.Label(root, text="", bg=BG, fg=MUTED, anchor="w", justify="left",
                                font=("Segoe UI", 8), wraplength=420)
+        self.build_fleet_tab()
+        self.build_dock_tab()
         self.status.pack(fill="x", padx=8, pady=(0, 6))
 
         self.set_status("Press {} on a ship's Details screen, or type a ship name. "
