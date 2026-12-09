@@ -1,0 +1,60 @@
+# Best-in-slot gear overlay
+
+A small always-on-top window for Azur Lane on the MuMu emulator. Open a
+ship's **Details** screen, press **Ctrl+Shift+G**, and it shows the best gear
+for each of that ship's slots. You can also type a ship name into the box.
+
+It only screenshots the emulator window and reads the ship name with
+Windows' built-in text recognition. It never touches the game or the
+emulator.
+
+## Setup (Windows)
+
+1. Install Python 3.10 or newer from python.org (tick "Add to PATH").
+2. Double-click `run.bat`. The first run creates a `.venv` folder and
+   installs the packages in `requirements.txt`. After that it starts right away.
+
+Windows' text recognition needs an English language pack, which most
+English Windows installs already have.
+
+## Reading the window
+
+- **★** marks the top pick for the slot. The next two picks are listed under it.
+- **R#n** is the item's rank on [REGAL](https://azur-lane-regal.suchiguma.com)
+  for this ship. Items that share a rank are a tie.
+- **B#n** is the item's rank on the [Bilibili wiki](https://wiki.biligame.com/blhx/)
+  for this type of slot, such as "CL main gun".
+- **Campaign / Light / Medium / Heavy** switch between REGAL's lists. Use
+  Campaign for general farming, and pick the enemy's armor type for bosses.
+  The armor type is shown on the enemy's info card.
+- If a ship has a Retrofit or META version, choose it from the dropdown.
+
+The picks are ordered by a weighted score: REGAL counts 60% because it's
+specific to the ship and the enemy armor, and the Bilibili wiki counts 40%.
+Items that both sources rank highly come first. The Bilibili wiki's Chinese
+names are matched to English ones through the
+[EN wiki](https://azurlane.koumakan.jp) equipment table.
+
+## Where the data comes from
+
+`gear/gear.json` is rebuilt every 6 hours by the "Sync best-in-slot gear
+data" GitHub Action (`gear/sync_gear.py`). The overlay downloads the latest
+copy when it starts and keeps a cached copy for when you're offline.
+
+## Settings
+
+Create `overlay/config.json` to change any of these (all optional):
+
+```json
+{
+  "hotkey": "ctrl+shift+g",
+  "window_titles": ["MuMu", "Android Device"],
+  "default_mode": "C",
+  "name_region": [0.0, 0.0, 0.55, 0.35]
+}
+```
+
+- `window_titles`: words to look for in the emulator's window title.
+- `name_region`: the part of the emulator window to read (left, top, right,
+  bottom as fractions). The default covers the top-left area, where the ship
+  name appears on the Details screen.

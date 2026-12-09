@@ -1,0 +1,40 @@
+name: Sync best-in-slot gear data
+
+on:
+  schedule:
+    # Every 6 hours, offset from the sheet sync so the two don't race.
+    - cron: "30 */6 * * *"
+  workflow_dispatch: {}
+  push:
+    paths:
+      - "gear/sync_gear.py"
+      - ".github/workflows/sync-gear.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Build gear/gear.json from REGAL + Bilibili wiki
+        run: python gear/sync_gear.py
+
+      - name: Commit and push if gear.json changed
+        run: |
+          if [ -z "$(git status --porcelain gear/gear.json)" ]; then
+            echo "No changes."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add gear/gear.json
+          git commit -m "Auto-sync best-in-slot gear data"
+          git pull --rebase
+          git push
