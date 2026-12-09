@@ -22,6 +22,7 @@ import queue
 import re
 import sys
 import threading
+import time
 import urllib.request
 
 import tkinter as tk
@@ -45,6 +46,10 @@ DEFAULT_CONFIG = {
     # Part of the emulator window to read, as fractions of its size:
     # left, top, right, bottom. The ship name sits in the top-left area.
     "name_region": [0.0, 0.0, 0.55, 0.35],
+    # Follow the game: show the window when the emulator opens, hide it when
+    # it closes, and switch ships as you browse their Details screens.
+    "auto_watch": True,
+    "watch_interval": 1.0,  # seconds between reads
     "data_url": DATA_URL,
 }
 
@@ -176,17 +181,84 @@ def find_emulator_window(titles):
     return found[0][1], found[0][2]
 
 
+def render_child(hwnd):
+    """MuMu draws the game in a child window under its toolbar; return the
+    largest visible child, or hwnd itself if it has none."""
+    best = [0, hwnd]
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def cb(child, _):
+        if user32.IsWindowVisible(child):
+            r = wintypes.RECT()
+            user32.GetClientRect(child, ctypes.byref(r))
+            if r.right * r.bottom > best[0]:
+                best[:] = [r.right * r.bottom, child]
+        return True
+
+    user32.EnumChildWindows(hwnd, cb, 0)
+    return best[1]
+
+
+class _BMI(ctypes.Structure):
+    _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32), ("biHeight", ctypes.c_int32),
+                ("biPlanes", ctypes.c_uint16), ("biBitCount", ctypes.c_uint16),
+                ("biCompression", ctypes.c_uint32), ("biSizeImage", ctypes.c_uint32),
+                ("biXPelsPerMeter", ctypes.c_int32), ("biYPelsPerMeter", ctypes.c_int32),
+                ("biClrUsed", ctypes.c_uint32), ("biClrImportant", ctypes.c_uint32)]
+
+
+def print_window(hwnd):
+    """Copy a window's client area even when other windows cover it.
+    Returns a PIL image, or None if Windows gave back nothing."""
+    from PIL import Image
+
+    gdi32 = ctypes.windll.gdi32
+    r = wintypes.RECT()
+    user32.GetClientRect(hwnd, ctypes.byref(r))
+    w, h = r.right, r.bottom
+    if w <= 0 or h <= 0:
+        return None
+    hdc = user32.GetDC(hwnd)
+    mdc = gdi32.CreateCompatibleDC(hdc)
+    bmp = gdi32.CreateCompatibleBitmap(hdc, w, h)
+    gdi32.SelectObject(mdc, bmp)
+    try:
+        # PW_CLIENTONLY | PW_RENDERFULLCONTENT (needed for GPU-drawn windows)
+        if not user32.PrintWindow(hwnd, mdc, 3):
+            return None
+        bmi = _BMI(biSize=ctypes.sizeof(_BMI), biWidth=w, biHeight=-h, biPlanes=1, biBitCount=32)
+        buf = ctypes.create_string_buffer(w * h * 4)
+        gdi32.GetDIBits(mdc, bmp, 0, h, buf, ctypes.byref(bmi), 0)
+    finally:
+        gdi32.DeleteObject(bmp)
+        gdi32.DeleteDC(mdc)
+        user32.ReleaseDC(hwnd, hdc)
+    img = Image.frombuffer("RGB", (w, h), buf.raw, "raw", "BGRX", 0, 1)
+    if all(hi == 0 for _, hi in img.getextrema()):
+        return None  # all black: this window can't be copied this way
+    return img
+
+
 def capture_window(hwnd, region):
-    """Screenshot part of a window's client area. Returns a PIL image."""
+    """Screenshot part of the emulator's game area. Returns a PIL image.
+
+    Copies the window directly so it works while the overlay or other windows
+    sit on top of it. Falls back to a screen grab if that fails."""
     import mss
     from PIL import Image
+
+    l, t, rr, b = region
+    img = print_window(render_child(hwnd))
+    if img is not None:
+        w, h = img.size
+        return img.crop((int(w * l), int(h * t), max(int(w * l) + 1, int(w * rr)),
+                         max(int(h * t) + 1, int(h * b))))
 
     r = wintypes.RECT()
     user32.GetClientRect(hwnd, ctypes.byref(r))
     pt = wintypes.POINT(0, 0)
     user32.ClientToScreen(hwnd, ctypes.byref(pt))
     w, h = r.right, r.bottom
-    l, t, rr, b = region
     box = {"left": pt.x + int(w * l), "top": pt.y + int(h * t),
            "width": max(1, int(w * (rr - l))), "height": max(1, int(h * (b - t)))}
     with mss.mss() as sct:
@@ -252,6 +324,33 @@ def hotkey_thread(spec, events):
             events.put(("hotkey", None))
 
 
+def watch_thread(cfg, index, events):
+    """Keep reading the emulator. Reports when its window opens or closes,
+    and when a different ship's Details screen has been on screen for two
+    reads in a row (so a half-drawn screen doesn't switch ships)."""
+    open_now, last, pending = None, None, None
+    while True:
+        hwnd, _ = find_emulator_window(cfg["window_titles"])
+        if bool(hwnd) != open_now:
+            open_now = bool(hwnd)
+            events.put(("emulator", open_now))
+        name = None
+        if hwnd:
+            try:
+                lines = ocr_lines(capture_window(hwnd, cfg["name_region"]))
+            except Exception:  # noqa: BLE001 - try again next round
+                lines = []
+            # Only trust ship names read on the Details screen. "" means a
+            # Details screen for a ship that isn't in the gear data.
+            if any("detail" in line.lower() for line in lines):
+                name = index.find_in_lines(lines) or ""
+        if name is not None and name == pending and name != last:
+            last = name
+            events.put(("ship", name))
+        pending = name
+        time.sleep(cfg["watch_interval"])
+
+
 # ----------------------------------------------------------------- UI ----
 
 class Overlay:
@@ -311,6 +410,9 @@ class Overlay:
         if sys.platform == "win32":
             threading.Thread(target=hotkey_thread, args=(cfg["hotkey"], self.events),
                              daemon=True).start()
+            if cfg["auto_watch"]:
+                threading.Thread(target=watch_thread, args=(cfg, self.index, self.events),
+                                 daemon=True).start()
         root.after(100, self.poll)
 
     def set_status(self, text):
@@ -326,6 +428,20 @@ class Overlay:
                 elif kind == "error":
                     self.show_window()
                     self.set_status(payload)
+                elif kind == "emulator" and self.background:
+                    # Appear with the game, go away when it closes. If you
+                    # close the window mid-game it stays closed until the
+                    # hotkey or the next time the emulator opens.
+                    if payload:
+                        self.show_window()
+                    else:
+                        self.root.withdraw()
+                elif kind == "ship" and payload:
+                    self.lookup(payload)
+                elif kind == "ship":
+                    self.clear_ship()
+                    self.set_status("This ship isn't in the gear data. "
+                                    "(It has no submarines, for example.)")
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
@@ -357,6 +473,14 @@ class Overlay:
                             "Read: " + " | ".join(lines[:6]))
             return
         self.lookup(name)
+
+    def clear_ship(self):
+        self.current_variants = []
+        self.variant_box.pack_forget()
+        for frame in (self.mode_frame, self.body):
+            for w in frame.winfo_children():
+                w.destroy()
+        self.title.config(text="")
 
     def lookup(self, text):
         name = text.strip().lower()

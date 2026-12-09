@@ -22,6 +22,13 @@ Azur Lane and the window pops up with that ship's gear. Close it or press
 Esc to hide it again. Use **Quit** to stop it, and
 `uninstall_autostart.bat` to stop it from starting with Windows.
 
+While it runs, it also follows the game on its own: the window appears when
+MuMu opens and hides when MuMu closes or is minimized. As you flip between
+ships' Details screens, it switches to that ship within a couple of seconds.
+It reads MuMu's window directly, so it works even when the overlay or other
+windows cover part of MuMu. Set `"auto_watch": false` in `config.json` to
+turn this off and go back to the hotkey only.
+
 Windows' text recognition needs an English language pack, which most
 English Windows installs already have.
 
@@ -58,7 +65,9 @@ Create `overlay/config.json` to change any of these (all optional):
   "hotkey": "ctrl+shift+g",
   "window_titles": ["MuMu", "Android Device"],
   "default_mode": "C",
-  "name_region": [0.0, 0.0, 0.55, 0.35]
+  "name_region": [0.0, 0.0, 0.55, 0.35],
+  "auto_watch": true,
+  "watch_interval": 1.0
 }
 ```
 
