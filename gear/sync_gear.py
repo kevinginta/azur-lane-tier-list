@@ -220,21 +220,36 @@ HULL_WORDS = {
 SPECIAL_WORDS = ["潜艇", "潜母", "风帆", "运输", "维修", "重炮", "超巡"]
 
 
-def best_box(regal_ids, boxes, hull=None):
-    """Pick the Bilibili wiki list that best matches a REGAL slot."""
-    best, best_score = None, 0.0
+def best_box(regal_ids, boxes, hull=None, slot_no=None):
+    """Pick the Bilibili wiki list that best matches a REGAL slot.
+
+    The wiki's list names say which ships and slot they are for, e.g.
+    "1轻巡炮模板b" is the CL main gun list for slot 1. Lists for this hull are
+    preferred, lists for other special hulls (subs, sailing ships, ...) are
+    skipped, and the leading digits are matched against the slot number.
+    Among those, the list sharing the most highly ranked items wins.
+    """
     ids = set(regal_ids)
     mine = HULL_WORDS.get(hull or "", [])
-    for key, entries in boxes.items():
-        hits = [rank for bid, rank in entries if bid in ids]
-        if len(hits) < min(2, len(ids)):
-            continue
-        score = sum(1.0 / r for r in hits)
-        name = key.split("#")[0]
-        if any(w in name for w in mine):
+
+    def hits(entries):
+        return [rank for bid, rank in entries if bid in ids]
+
+    usable = {k: v for k, v in boxes.items() if len(hits(v)) >= min(2, len(ids))}
+    own = {k: v for k, v in usable.items() if any(w in k.split("#")[0] for w in mine)}
+    if own:
+        usable = own
+    else:
+        plain = {k: v for k, v in usable.items()
+                 if not any(w in k.split("#")[0] for w in SPECIAL_WORDS)}
+        usable = plain or usable
+
+    best, best_score = None, 0.0
+    for key, entries in usable.items():
+        score = sum(1.0 / r for r in hits(entries))
+        digits = re.match(r"\d*", key).group(0)
+        if slot_no is not None and str(slot_no) in digits:
             score *= 1.5
-        elif any(w in name for w in SPECIAL_WORDS):
-            score *= 0.3
         if score > best_score:
             best, best_score = key, score
     return best
@@ -317,7 +332,7 @@ def main():
         if key in usecases:
             return
         slots = []
-        for slot_id in gm["usecase"].get(key, []):
+        for slot_no, slot_id in enumerate(gm["usecase"].get(key, []), 1):
             rows = []
             for row_id in gm["slot"].get(str(slot_id), []):
                 ids = [gear_id(e) for e in gm["row"].get(str(row_id), [])]
@@ -325,7 +340,7 @@ def main():
                 if ids:
                     rows.append(ids)
             flat = [i for row in rows for i in row]
-            box = best_box(flat, boxes, hull) if boxes else None
+            box = best_box(flat, boxes, hull, slot_no) if boxes else None
             picks = combine(rows, boxes.get(box), cn_index.by_id, set())
             used_ids.update(p[0] for p in picks)
             slots.append({"p": picks, "bw": box})
