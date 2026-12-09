@@ -30,6 +30,7 @@ from tkinter import ttk
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fleet  # noqa: E402  (next to this file)
+import portraits  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_URL = "https://raw.githubusercontent.com/kevinginta/azur-lane-tier-list/main/gear/gear.json"
@@ -56,6 +57,8 @@ DEFAULT_CONFIG = {
     # Part of the window holding a stage info popup (stage code + "Win conditions").
     "stage_region": [0.0, 0.0, 1.0, 0.65],
     "stage_title_region": [0.19, 0.2, 0.40, 0.275],
+    # Status requirement lines at the bottom left of the Select Fleet screen.
+    "fleet_req_region": [0.07, 0.74, 0.42, 0.86],
     # Follow the game: show the window when the emulator opens, hide it when
     # it closes, and switch ships as you browse their Details screens.
     "auto_watch": True,
@@ -334,12 +337,59 @@ def hotkey_thread(spec, events):
             events.put(("hotkey", None))
 
 
-def watch_thread(cfg, index, events):
+def fleet_check(hwnd, cfg, matcher, events, state):
+    """The Select Fleet screen is open: work out which ships are in the
+    fleets and read the status requirements.
+
+    Some portraits have animated sparkle frames that briefly change how they
+    look, so the window is only updated when the line-up of ship names has
+    changed and read the same twice in a row, and each slot keeps its
+    clearest read meanwhile. Returns the state for next time."""
+    if matcher is None:
+        return state
+    if not matcher.ready:
+        if state != "loading":
+            events.put(("fleetcheck", {"loading": matcher.error or
+                                       "Getting ship icons (first time only, about a minute)..."}))
+        return "loading"
+    if not isinstance(state, dict):
+        state = {"shown": None, "pending": None, "count": 0, "best": {}}
+    full = capture_window(hwnd, [0, 0, 1, 1])
+    found = []
+    for group, i, im in portraits.crop_slots(full):
+        m = matcher.match(im)
+        found.append((group, i, m if m["name"] and m["score"] >= portraits.EMPTY_SCORE else None))
+    names = tuple(m["name"] if m else None for _, _, m in found)
+    if names != state["pending"]:
+        state.update(pending=names, count=0, best={})
+    state["count"] += 1
+    for group, i, m in found:
+        kept = state["best"].get((group, i))
+        if m and (kept is None or m["score"] > kept["score"]):
+            state["best"][(group, i)] = m
+    if state["count"] < 2 or names == state["shown"]:
+        return state
+    state["shown"] = names
+    found = [(g, i, state["best"].get((g, i)) if m else None) for g, i, m in found]
+    w, h = full.size
+    l, t, r, b = cfg["fleet_req_region"]
+    req = full.crop((int(w * l), int(h * t), int(w * r), int(h * b)))
+    try:
+        reqs = fleet.parse_requirements(ocr_lines(req))
+    except Exception:  # noqa: BLE001 - show the fleet without requirements
+        reqs = []
+    events.put(("fleetcheck", {"slots": found, "requirements": reqs}))
+    return state
+
+
+def watch_thread(cfg, index, events, matcher=None):
     """Keep reading the emulator. Reports when its window opens or closes,
-    and when a different ship's Details screen has been on screen for two
-    reads in a row (so a half-drawn screen doesn't switch ships)."""
+    when a different ship's Details screen has been on screen for two
+    reads in a row (so a half-drawn screen doesn't switch ships), stage
+    popups, and the fleets on the Select Fleet screen."""
     open_now, last, pending = None, None, None
     last_stage = None
+    fleet_sig = None
     while True:
         if SCANNING.is_set():
             time.sleep(0.5)
@@ -349,6 +399,7 @@ def watch_thread(cfg, index, events):
             open_now = bool(hwnd)
             events.put(("emulator", open_now))
         name = None
+        selecting = False
         if hwnd:
             try:
                 lines = ocr_lines(capture_window(hwnd, cfg["name_region"]))
@@ -358,6 +409,12 @@ def watch_thread(cfg, index, events):
             # Details screen for a ship that isn't in the gear data.
             if any("detail" in line.lower() for line in lines):
                 name = index.find_in_lines(lines) or ""
+            elif any("select fleet" in line.lower() for line in lines):
+                selecting = True
+                try:
+                    fleet_sig = fleet_check(hwnd, cfg, matcher, events, fleet_sig)
+                except Exception as e:  # noqa: BLE001 - try again next round
+                    print("fleet check failed:", e)
             else:
                 # Not a Details screen: look for a stage info popup instead.
                 try:
@@ -377,6 +434,9 @@ def watch_thread(cfg, index, events):
                 if code and code != last_stage:
                     events.put(("stage", (code, title)))
                 last_stage = code
+        if not selecting and fleet_sig is not None:
+            fleet_sig = None
+            events.put(("fleetcheck", None))  # left the Select Fleet screen
         if name is not None and name == pending and name != last:
             last = name
             events.put(("ship", name))
@@ -476,6 +536,8 @@ class Overlay:
         self.owned = fleet.OwnedShips(OWNED_PATH)
         self.matcher = fleet.DockMatcher([s["name"] for s in data["ships"]])
         self.scan_stop = None
+        self.portraits = portraits.PortraitMatcher(data["ships"], CACHE_DIR)
+        self.fleetcheck = None  # what the Select Fleet screen showed last
 
         bar = tk.Frame(gear_tab, bg=BG)
         bar.pack(fill="x")
@@ -501,7 +563,10 @@ class Overlay:
             threading.Thread(target=hotkey_thread, args=(cfg["hotkey"], self.events),
                              daemon=True).start()
             if cfg["auto_watch"]:
-                threading.Thread(target=watch_thread, args=(cfg, self.index, self.events),
+                # Ship icons for the fleet check: downloaded once, in the background.
+                threading.Thread(target=self.portraits.build, daemon=True).start()
+                threading.Thread(target=watch_thread,
+                                 args=(cfg, self.index, self.events, self.portraits),
                                  daemon=True).start()
         root.after(100, self.poll)
 
@@ -536,6 +601,11 @@ class Overlay:
                     self.set_status(payload)
                 elif kind == "stage":
                     self.show_stage(*payload)
+                elif kind == "fleetcheck":
+                    self.fleetcheck = payload
+                    if payload:
+                        self.tabs.select(1)
+                    self.render_fleet()
                 elif kind == "ship" and payload:
                     self.tabs.select(0)
                     self.lookup(payload)
@@ -577,6 +647,9 @@ class Overlay:
     def render_fleet(self):
         for w in self.fleet_body.winfo_children():
             w.destroy()
+        if self.fleetcheck:
+            self.render_fleetcheck()
+            return
         key = next(k for k, label in fleet.CONTENTS if label == self.content.get())
         use_owned = self.only_mine.get() and len(self.owned) > 0
         if self.only_mine.get() and not len(self.owned):
@@ -606,6 +679,122 @@ class Overlay:
         self.set_status("● = suggested fleet, the rest are backups. Picks use REGAL's rating "
                         "for this content, then damage against the chosen armor. "
                         "Click a ship to see its gear.")
+
+    def render_fleetcheck(self):
+        """The Select Fleet screen is open: rate the fleets on it."""
+        fc, body = self.fleetcheck, self.fleet_body
+        if "loading" in fc:
+            tk.Label(body, text=fc["loading"], bg=BG, fg=MUTED, wraplength=400,
+                     justify="left", anchor="w").pack(fill="x", pady=(6, 0))
+            return
+        key = next(k for k, label in fleet.CONTENTS if label == self.content.get())
+        owned = self.owned if self.only_mine.get() and len(self.owned) else None
+        members, slot_info = {}, {}
+        for group, i, m in fc["slots"]:
+            members.setdefault(group, []).append(m["name"] if m else None)
+            slot_info[(group, i)] = m
+        surface = {g: v for g, v in members.items() if g != "Submarine"}
+        rated, weak = fleet.evaluate_fleet(self.data["ships"], surface, key, self.armor.get(), owned)
+        unsure = sum(1 for m in slot_info.values()
+                     if m and not m["corrected"] and m["score"] < portraits.UNSURE_SCORE)
+        reqs = fc["requirements"]
+        failed = [r for r in reqs if not r[3]]
+
+        if failed:
+            verdict, color = "Requirements not met", "#ff6f6f"
+        elif weak:
+            verdict = "{} weak pick{} (rated D/F), consider swapping".format(
+                weak, "" if weak == 1 else "s")
+            color = "#f2c94c"
+        else:
+            verdict, color = "Looks good for this stage", "#6fd08c"
+        if unsure:
+            verdict += "  ({} unsure, click to fix)".format(unsure)
+        tk.Label(body, text="Your fleet: " + verdict, bg=BG, fg=color,
+                 font=("Segoe UI", 11, "bold"), anchor="w", wraplength=400,
+                 justify="left").pack(fill="x", pady=(4, 2))
+        for label, target, actual, ok in reqs:
+            tk.Label(body, text="{} {} ≥ {}: {}".format("✓" if ok else "✗", label, target, actual),
+                     bg=BG, fg="#6fd08c" if ok else "#ff6f6f", font=("Segoe UI", 9),
+                     anchor="w").pack(fill="x")
+
+        for group in ("Fleet 1", "Fleet 2"):
+            rows = rated.get(group)
+            if not rows or not any(rows):
+                continue
+            tk.Label(body, text=group, bg=BG, fg=MUTED, font=("Segoe UI", 8, "bold"),
+                     anchor="w").pack(fill="x", pady=(6, 0))
+            for i, row in enumerate(rows):
+                if row:
+                    self.fleetcheck_row(row, slot_info.get((group, i)))
+        subs = [m for (g, _), m in sorted(slot_info.items()) if g == "Submarine" and m]
+        if subs:
+            tk.Label(body, text="Submarines", bg=BG, fg=MUTED, font=("Segoe UI", 8, "bold"),
+                     anchor="w").pack(fill="x", pady=(6, 0))
+            for m in subs:
+                self.fleetcheck_row({"name": m["name"], "tier": None, "hull": "SS",
+                                     "weak": False, "alt": None}, m)
+        self.set_status("Tiers are REGAL's for {}; dmg = REGAL's damage estimate against "
+                        "the chosen armor. Weak = rated D or F for this content; the arrow "
+                        "shows a stronger ship to swap in. Ship choice only: gear isn't "
+                        "counted. Click a ship name to fix a wrong match.".format(self.content.get()))
+
+    def fleetcheck_row(self, row, m):
+        unsure = m and not m["corrected"] and m["score"] < portraits.UNSURE_SCORE
+        line = tk.Frame(self.fleet_body, bg=BG)
+        line.pack(fill="x")
+        text = ("unsure: {}?".format(row["name"]) if unsure else row["name"])
+        name = tk.Label(line, text=text, bg=BG, cursor="hand2", anchor="w",
+                        fg="#f2c94c" if unsure else ("#ff9f6f" if row["weak"] else FG),
+                        font=("Segoe UI", 10, "italic" if unsure else "normal"))
+        name.pack(side="left")
+        if m:
+            name.bind("<Button-1>", lambda e, m=m: self.pick_ship(m))
+        right = "{} {}".format(row.get("hull") or "", row["tier"] or "").strip()
+        if row.get("dmg"):
+            right += "  {:,} dmg".format(row["dmg"])
+        if row["weak"]:
+            right += "  weak" + ("  → {} {}".format(*row["alt"]) if row["alt"] else "")
+        tk.Label(line, text=right, bg=BG, fg="#ff9f6f" if row["weak"] else MUTED,
+                 font=("Segoe UI", 8)).pack(side="right")
+
+    def pick_ship(self, m):
+        """Let the player say which ship a portrait really is; remembered."""
+        win = tk.Toplevel(self.root, bg=BG)
+        win.title("Which ship is this?")
+        win.attributes("-topmost", True)
+        win.transient(self.root)
+        tk.Label(win, text="Guess: {} ({:.0%} match). Type to search:".format(
+            m["name"], m["score"]), bg=BG, fg=FG, anchor="w").pack(fill="x", padx=8, pady=(8, 2))
+        entry = tk.Entry(win, bg="#2a2c36", fg=FG, insertbackground=FG, relief="flat")
+        entry.pack(fill="x", padx=8)
+        lb = tk.Listbox(win, height=10, bg="#2a2c36", fg=FG, relief="flat", highlightthickness=0)
+        lb.pack(fill="both", expand=True, padx=8, pady=8)
+        names = sorted(s["name"] for s in self.data["ships"])
+
+        def refresh(*_):
+            q = entry.get().strip().lower()
+            lb.delete(0, "end")
+            for n in [n for n in names if q in n.lower()][:200]:
+                lb.insert("end", n)
+
+        def choose(*_):
+            sel = lb.curselection()
+            if not sel:
+                return
+            name = lb.get(sel[0])
+            self.portraits.set_override(m["hash"], name)
+            m.update(name=name, score=1.0, corrected=True)
+            win.destroy()
+            self.render_fleet()
+
+        entry.bind("<KeyRelease>", refresh)
+        entry.bind("<Return>", lambda e: (lb.selection_set(0), choose()))
+        lb.bind("<Double-Button-1>", choose)
+        lb.bind("<Return>", choose)
+        entry.insert(0, m["name"] or "")
+        refresh()
+        entry.focus_set()
 
     def show_stage(self, code, title):
         """A stage popup is on screen: plan a fleet for it."""

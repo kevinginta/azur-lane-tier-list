@@ -62,6 +62,25 @@ By default it assumes you own every ship. To limit picks to your own ships,
 open **My dock**, press Start, scroll through your Dock in the game, then
 tick "Only ships in my dock".
 
+### Checking your fleet before a sortie
+
+Press Proceed on a stage and, while the **Select Fleet** screen is open, the
+Fleet tab rates the fleets on it:
+
+- It recognises each ship from its portrait by comparing it with REGAL's
+  square icons (downloaded once, about a minute the first time). Skins match
+  less well, so weak matches show as "unsure: Name?". Click the name and pick
+  the right ship; the overlay remembers it.
+- The stage's status requirements (average level, total aviation, ...) are
+  shown with ✓ or ✗.
+- A ship is called weak when REGAL rates it D or F for the chosen content;
+  the arrow shows a stronger ship to swap in. Gear isn't counted.
+- The tab only redraws when the line-up changes, so animated portraits don't
+  make it flicker.
+
+Open the stage popup before Select Fleet so the right content column is
+used; otherwise it keeps the one picked in the dropdown.
+
 The log, cached gear data and your dock list live in
 `%LOCALAPPDATA%\al-overlay` (with Microsoft Store Python, under
 `%LOCALAPPDATA%\Packages\PythonSoftwareFoundation.Python.3.12_...\LocalCache\Local\al-overlay`).

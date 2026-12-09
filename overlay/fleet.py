@@ -213,6 +213,87 @@ def find_stage(lines):
     return "?", None
 
 
+_NUM = r"[\dOoIil|]+"  # OCR reads 0 as O and 1 as i/l/I in this font
+_REQ_RE = re.compile(r"([A-Za-z][A-Za-z .]{1,30}?)\s*[>≥]=?\s*(" + _NUM + r")\s*[(（]\s*(" + _NUM + r")\s*[)）]")
+
+
+def _num(s):
+    return int(s.translate(str.maketrans("OoIil|", "001111")))
+
+
+_REQ_NAMES = (("leve", "Average level"), ("avi", "Total aviation"), ("avl", "Total aviation"),
+              ("eva", "Total evasion"),
+              ("fire", "Total firepower"), ("fp", "Total firepower"), ("aa", "Total anti-air"),
+              ("trp", "Total torpedo"), ("torp", "Total torpedo"))
+
+
+def parse_requirements(lines):
+    """Status requirements from the Select Fleet screen, e.g.
+    "Average Level>100 (120)" -> ("Average level", 100, 120, True).
+
+    The number in brackets is what your fleets have now."""
+    out = []
+    for m in _REQ_RE.finditer(" ".join(lines)):
+        raw, target, actual = m.group(1).strip(), _num(m.group(2)), _num(m.group(3))
+        low = raw.lower()
+        label = next((name for key, name in _REQ_NAMES if key in low), raw)
+        out.append((label, target, actual, actual >= target))
+    return out
+
+
+WEAK_TIERS = ("D", "F")
+
+
+def is_weak(tier):
+    """Weak = REGAL rates the ship D or F for this content (D*, F* too).
+    Anything rated C or better is fine: such a fleet usually clears today's
+    content, it just isn't the very best possible."""
+    return isinstance(tier, str) and tier.rstrip("*") in WEAK_TIERS
+
+
+def evaluate_fleet(ships, members, content, armor, owned=None):
+    """Rate the fleets on the Select Fleet screen for a content column.
+
+    members: {"Fleet 1": [ship name or None, ...], "Fleet 2": [...]}.
+    A ship is weak when REGAL rates it D or F for this content; each weak
+    ship gets the best available replacement for its side (vanguard or main)
+    that isn't already in a fleet. Unrated ships are never called weak.
+    Returns ({group: [row or None]}, number of weak ships)."""
+    by_name = {s["name"]: s for s in ships}
+    in_fleet = {base_name(n) for names in members.values() for n in names if n}
+    picks = build_fleet(ships, content, armor, owned, size=3, alternates=40)
+    dmg_key = {"L": "Light Dmg", "M": "Medium Dmg", "H": "Heavy Dmg"}.get(armor)
+    used, weak_total, out = set(), 0, {}
+    for group, names in members.items():
+        rows = []
+        for n in names:
+            if not n:
+                rows.append(None)
+                continue
+            s = by_name.get(n, {})
+            side = s.get("type")
+            r = s.get("ratings") or {}
+            tier = r.get(content)
+            tv = tier_value(tier)
+            weak = is_weak(tier)
+            alt = None
+            if weak:
+                weak_total += 1
+                for cand, ctier in picks.get(side, []):
+                    b = base_name(cand["name"])
+                    if b in in_fleet or b in used:
+                        continue
+                    if (tier_value(ctier) or 0) <= tv:
+                        break
+                    alt = (cand["name"], ctier)
+                    used.add(b)
+                    break
+            rows.append({"name": n, "side": side, "hull": s.get("hull"), "tier": tier,
+                         "dmg": r.get(dmg_key) if dmg_key else None, "weak": weak, "alt": alt})
+        out[group] = rows
+    return out, weak_total
+
+
 def stage_code_from_title(text):
     """Stage code from the enlarged title strip, e.g. "D3 Onward, Together".
 
