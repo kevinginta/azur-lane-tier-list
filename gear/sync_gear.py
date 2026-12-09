@@ -366,6 +366,9 @@ def main():
             "rarity": s.get("rarity"),
             "desc": s.get("desc"),
             "type": s.get("type"),
+            # REGAL square icon (assets/icons/squareicon/<icon>.webp), used to
+            # recognise ships from their portraits on the Select Fleet screen.
+            "icon": s.get("icon"),
             "ratings": s.get("ratings") or {},
             "slots": slot_types,
             "modes": gear,
