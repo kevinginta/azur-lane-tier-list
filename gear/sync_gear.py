@@ -349,10 +349,9 @@ def main():
 
     out_ships = []
     for s in ships:
-        gear = gm["ship"].get(str(s.get("gear")))
-        if not gear:
-            continue
-        aug = gm["ship"].get(str(s.get("aug"))) or {}
+        # Ships without gear lists (e.g. submarines) are kept for fleet picks.
+        gear = gm["ship"].get(str(s.get("gear"))) or {}
+        aug = (gm["ship"].get(str(s.get("aug"))) or {}) if gear else {}
         for ucid in list(gear.values()) + list(aug.values()):
             build_usecase(ucid, s.get("hull"))
         slot_types = []
@@ -366,6 +365,8 @@ def main():
             "faction": s.get("faction"),
             "rarity": s.get("rarity"),
             "desc": s.get("desc"),
+            "type": s.get("type"),
+            "ratings": s.get("ratings") or {},
             "slots": slot_types,
             "modes": gear,
             "aug": aug,

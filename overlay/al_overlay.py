@@ -28,12 +28,19 @@ import urllib.request
 import tkinter as tk
 from tkinter import ttk
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fleet  # noqa: E402  (next to this file)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA_URL = "https://raw.githubusercontent.com/kevinginta/azur-lane-tier-list/main/gear/gear.json"
 CACHE_DIR = os.path.join(os.environ.get("LOCALAPPDATA", HERE), "al-overlay")
 CACHE_PATH = os.path.join(CACHE_DIR, "gear.json")
 LOCAL_DATA = os.path.join(HERE, "..", "gear", "gear.json")
 CONFIG_PATH = os.path.join(HERE, "config.json")
+OWNED_PATH = os.path.join(CACHE_DIR, "owned.json")
+
+# Set while a Dock scan runs, so the ship watcher doesn't compete for OCR.
+SCANNING = threading.Event()
 
 DEFAULT_CONFIG = {
     # Hotkey: modifiers from ctrl/shift/alt/win plus one key.
@@ -330,6 +337,9 @@ def watch_thread(cfg, index, events):
     reads in a row (so a half-drawn screen doesn't switch ships)."""
     open_now, last, pending = None, None, None
     while True:
+        if SCANNING.is_set():
+            time.sleep(0.5)
+            continue
         hwnd, _ = find_emulator_window(cfg["window_titles"])
         if bool(hwnd) != open_now:
             open_now = bool(hwnd)
@@ -351,6 +361,42 @@ def watch_thread(cfg, index, events):
         time.sleep(cfg["watch_interval"])
 
 
+def dock_scan_thread(cfg, matcher, events, stop):
+    """Read every visible card name on the Dock screen until stopped.
+
+    You scroll through the Dock while this runs; each new ship it recognizes
+    is sent to the UI as ("owned", name)."""
+    seen = set()
+    strips = fleet.dock_strips()
+    while not stop.is_set():
+        hwnd, _ = find_emulator_window(cfg["window_titles"])
+        if not hwnd:
+            events.put(("scan_note", "Can't find the MuMu window."))
+            stop.wait(2)
+            continue
+        try:
+            full = capture_window(hwnd, [0, 0, 1, 1])
+        except Exception as e:  # noqa: BLE001
+            events.put(("scan_note", "Capture failed: {}".format(e)))
+            stop.wait(2)
+            continue
+        w, h = full.size
+        for (l, t, r, b) in strips:
+            if stop.is_set():
+                break
+            crop = full.crop((int(w * l), int(h * t), int(w * r), int(h * b)))
+            crop = crop.resize((int(crop.width * 1.5), int(crop.height * 1.5)))
+            try:
+                lines = ocr_lines(crop)
+            except Exception:  # noqa: BLE001 - skip this card
+                continue
+            name = matcher.match(" ".join(lines)) if lines else None
+            if name and name not in seen:
+                seen.add(name)
+                events.put(("owned", name))
+        stop.wait(0.3)
+
+
 # ----------------------------------------------------------------- UI ----
 
 class Overlay:
@@ -368,7 +414,7 @@ class Overlay:
         root.configure(bg=BG)
         root.attributes("-topmost", True)
         root.geometry("+40+40")
-        root.minsize(360, 200)
+        root.minsize(420, 260)
 
         style = ttk.Style(root)
         style.theme_use("clam")
@@ -389,17 +435,35 @@ class Overlay:
             root.bind("<Escape>", lambda e: root.withdraw())
             root.withdraw()
 
-        bar = tk.Frame(root, bg=BG)
-        bar.pack(fill="x", padx=8)
+        style.configure("TNotebook", background=BG, borderwidth=0)
+        style.configure("TNotebook.Tab", background="#2a2c36", foreground=FG, padding=(10, 3))
+        style.map("TNotebook.Tab", background=[("selected", ACCENT)])
+        self.tabs = ttk.Notebook(root)
+        self.tabs.pack(fill="both", expand=True, padx=8)
+        gear_tab = tk.Frame(self.tabs, bg=BG)
+        self.fleet_tab = tk.Frame(self.tabs, bg=BG)
+        self.dock_tab = tk.Frame(self.tabs, bg=BG)
+        self.tabs.add(gear_tab, text="Gear")
+        self.tabs.add(self.fleet_tab, text="Fleet")
+        self.tabs.add(self.dock_tab, text="My dock")
+
+        self.owned = fleet.OwnedShips(OWNED_PATH)
+        self.matcher = fleet.DockMatcher([s["name"] for s in data["ships"]])
+        self.scan_stop = None
+
+        bar = tk.Frame(gear_tab, bg=BG)
+        bar.pack(fill="x")
         self.mode_frame = tk.Frame(bar, bg=BG)
         self.mode_frame.pack(side="left")
         self.variant_box = ttk.Combobox(bar, textvariable=self.variant, state="readonly", width=24)
         self.variant_box.bind("<<ComboboxSelected>>", lambda e: self.show_ship())
 
-        self.title = tk.Label(root, text="", bg=BG, fg=FG, font=("Segoe UI", 12, "bold"), anchor="w")
-        self.title.pack(fill="x", padx=8)
-        self.body = tk.Frame(root, bg=BG)
-        self.body.pack(fill="both", expand=True, padx=8, pady=4)
+        self.title = tk.Label(gear_tab, text="", bg=BG, fg=FG, font=("Segoe UI", 12, "bold"), anchor="w")
+        self.title.pack(fill="x")
+        self.body = tk.Frame(gear_tab, bg=BG)
+        self.body.pack(fill="both", expand=True, pady=4)
+        self.build_fleet_tab()
+        self.build_dock_tab()
         self.status = tk.Label(root, text="", bg=BG, fg=MUTED, anchor="w", justify="left",
                                font=("Segoe UI", 8), wraplength=420)
         self.status.pack(fill="x", padx=8, pady=(0, 6))
@@ -436,7 +500,16 @@ class Overlay:
                         self.show_window()
                     else:
                         self.root.withdraw()
+                elif kind == "owned":
+                    self.owned.names.add(payload)
+                    self.owned.save()
+                    self.dock_count.config(text="{} ships in your dock list".format(len(self.owned)))
+                    self.dock_recent.insert(0, payload)
+                    self.dock_recent.delete(12, "end")
+                elif kind == "scan_note":
+                    self.set_status(payload)
                 elif kind == "ship" and payload:
+                    self.tabs.select(0)
                     self.lookup(payload)
                 elif kind == "ship":
                     self.clear_ship()
@@ -445,6 +518,123 @@ class Overlay:
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
+
+    # ---- Fleet tab ----
+
+    def build_fleet_tab(self):
+        t = self.fleet_tab
+        row = tk.Frame(t, bg=BG)
+        row.pack(fill="x", pady=(6, 2))
+        labels = [label for _, label in fleet.CONTENTS]
+        self.content = tk.StringVar(value=labels[2])
+        box = ttk.Combobox(row, textvariable=self.content, values=labels, state="readonly", width=22)
+        box.pack(side="left")
+        box.bind("<<ComboboxSelected>>", lambda e: self.render_fleet())
+        self.armor = tk.StringVar(value="M")
+        for a, text in (("L", "Light"), ("M", "Medium"), ("H", "Heavy")):
+            tk.Radiobutton(row, text=text, value=a, variable=self.armor, command=self.render_fleet,
+                           indicatoron=False, bg="#2a2c36", fg=FG, selectcolor=ACCENT,
+                           relief="flat", padx=6, pady=2).pack(side="left", padx=(4, 0))
+        self.only_mine = tk.BooleanVar(value=True)
+        tk.Checkbutton(t, text="Only ships in my dock", variable=self.only_mine,
+                       command=self.render_fleet, bg=BG, fg=FG, selectcolor="#2a2c36",
+                       activebackground=BG, activeforeground=FG, anchor="w").pack(fill="x")
+        self.fleet_body = tk.Frame(t, bg=BG)
+        self.fleet_body.pack(fill="both", expand=True, pady=4)
+        self.render_fleet()
+
+    def render_fleet(self):
+        for w in self.fleet_body.winfo_children():
+            w.destroy()
+        key = next(k for k, label in fleet.CONTENTS if label == self.content.get())
+        use_owned = self.only_mine.get() and len(self.owned) > 0
+        if self.only_mine.get() and not len(self.owned):
+            tk.Label(self.fleet_body, text="Your dock list is empty, so this shows the best "
+                     "ships overall. Use the My dock tab to scan your ships.",
+                     bg=BG, fg=MUTED, wraplength=400, justify="left", anchor="w").pack(fill="x")
+        picks = fleet.build_fleet(self.data["ships"], key, self.armor.get(),
+                                  self.owned if use_owned else None)
+        for side, title in (("Vanguard", "Vanguard (front row)"), ("Main", "Main fleet (back row)")):
+            tk.Label(self.fleet_body, text=title, bg=BG, fg=MUTED,
+                     font=("Segoe UI", 8, "bold"), anchor="w").pack(fill="x", pady=(6, 0))
+            if not picks[side]:
+                tk.Label(self.fleet_body, text="   (no rated ships)", bg=BG, fg=MUTED,
+                         anchor="w").pack(fill="x")
+            for i, (s, tier) in enumerate(picks[side]):
+                row = tk.Frame(self.fleet_body, bg=BG)
+                row.pack(fill="x")
+                main = i < 3
+                link = tk.Label(row, text=("● " if main else "   ") + s["name"], bg=BG,
+                                fg=RARITY_COLORS.get(s.get("rarity"), FG) if main else MUTED,
+                                font=("Segoe UI", 10, "bold" if main else "normal"),
+                                anchor="w", cursor="hand2")
+                link.pack(side="left")
+                link.bind("<Button-1>", lambda e, n=s["name"]: self.open_gear(n))
+                tk.Label(row, text="{}  {}".format(s.get("hull") or "", tier), bg=BG, fg=MUTED,
+                         font=("Segoe UI", 8)).pack(side="right")
+        self.set_status("● = suggested fleet, the rest are backups. Picks use REGAL's rating "
+                        "for this content, then damage against the chosen armor. "
+                        "Click a ship to see its gear.")
+
+    def open_gear(self, name):
+        self.tabs.select(0)
+        self.lookup(base_name(name))
+        for s in self.current_variants:
+            if s["name"] == name:
+                self.variant.set(name)
+                self.show_ship()
+
+    # ---- Dock tab ----
+
+    def build_dock_tab(self):
+        t = self.dock_tab
+        tk.Label(t, text="Open the Dock in Azur Lane, press Start, then scroll slowly from "
+                 "top to bottom. Each ship it recognizes is added to your list. "
+                 "Run it again any time to add new ships.", bg=BG, fg=FG,
+                 wraplength=400, justify="left", anchor="w").pack(fill="x", pady=(6, 4))
+        row = tk.Frame(t, bg=BG)
+        row.pack(fill="x")
+        self.scan_btn = tk.Button(row, text="Start dock scan", command=self.toggle_scan,
+                                  bg=ACCENT, fg="white", relief="flat", padx=8)
+        self.scan_btn.pack(side="left")
+        tk.Button(row, text="Clear list", command=self.clear_owned, bg="#2a2c36", fg=FG,
+                  relief="flat", padx=6).pack(side="left", padx=(6, 0))
+        self.dock_count = tk.Label(t, text="{} ships in your dock list".format(len(self.owned)),
+                                   bg=BG, fg=FG, anchor="w", font=("Segoe UI", 10, "bold"))
+        self.dock_count.pack(fill="x", pady=(6, 0))
+        tk.Label(t, text="Most recently found:", bg=BG, fg=MUTED, anchor="w",
+                 font=("Segoe UI", 8)).pack(fill="x")
+        self.dock_recent = tk.Listbox(t, height=8, bg="#2a2c36", fg=FG, relief="flat",
+                                      highlightthickness=0)
+        self.dock_recent.pack(fill="x")
+
+    def toggle_scan(self):
+        if self.scan_stop is None:
+            if sys.platform != "win32":
+                self.set_status("Dock scanning only works on Windows.")
+                return
+            self.scan_stop = threading.Event()
+            SCANNING.set()
+            threading.Thread(target=dock_scan_thread,
+                             args=(self.cfg, self.matcher, self.events, self.scan_stop),
+                             daemon=True).start()
+            self.scan_btn.config(text="Stop scan")
+            self.set_status("Scanning... scroll through your Dock. Press Stop when you reach the end.")
+        else:
+            self.scan_stop.set()
+            self.scan_stop = None
+            SCANNING.clear()
+            self.scan_btn.config(text="Start dock scan")
+            self.owned.save()
+            self.render_fleet()
+            self.set_status("Scan stopped. {} ships in your dock list.".format(len(self.owned)))
+
+    def clear_owned(self):
+        self.owned.names.clear()
+        self.owned.save()
+        self.dock_recent.delete(0, "end")
+        self.dock_count.config(text="0 ships in your dock list")
+        self.render_fleet()
 
     def show_window(self):
         self.root.deiconify()
@@ -509,6 +699,9 @@ class Overlay:
         for w in self.mode_frame.winfo_children():
             w.destroy()
         modes = list(s["modes"])
+        if not modes:
+            self.render()
+            return
         if self.mode.get() not in modes:
             default = self.cfg["default_mode"]
             self.mode.set(default if default in modes else
@@ -533,7 +726,14 @@ class Overlay:
         s = self.ship()
         if not s:
             return
-        self.title.config(text="{}  ·  {} {}".format(s["name"], s.get("faction") or "", s.get("hull") or ""))
+        mine = "  ·  ✓ in your dock" if self.owned.has(s["name"]) else ""
+        self.title.config(text="{}  ·  {} {}{}".format(s["name"], s.get("faction") or "",
+                                                     s.get("hull") or "", mine))
+        if not s["modes"]:
+            tk.Label(self.body, text="No gear lists for this ship yet (REGAL has none, "
+                     "e.g. for submarines).", bg=BG, fg=MUTED, anchor="w",
+                     wraplength=400, justify="left").pack(fill="x")
+            return
         mode = self.mode.get()
         ucid = s["modes"][mode]
         slots = list(self.data["usecases"].get(str(ucid), []))
