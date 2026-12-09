@@ -53,6 +53,8 @@ DEFAULT_CONFIG = {
     # Part of the emulator window to read, as fractions of its size:
     # left, top, right, bottom. The ship name sits in the top-left area.
     "name_region": [0.0, 0.0, 0.55, 0.35],
+    # Part of the window holding a stage info popup (stage code + "Win conditions").
+    "stage_region": [0.0, 0.0, 1.0, 0.65],
     # Follow the game: show the window when the emulator opens, hide it when
     # it closes, and switch ships as you browse their Details screens.
     "auto_watch": True,
@@ -336,6 +338,7 @@ def watch_thread(cfg, index, events):
     and when a different ship's Details screen has been on screen for two
     reads in a row (so a half-drawn screen doesn't switch ships)."""
     open_now, last, pending = None, None, None
+    last_stage = None
     while True:
         if SCANNING.is_set():
             time.sleep(0.5)
@@ -354,6 +357,16 @@ def watch_thread(cfg, index, events):
             # Details screen for a ship that isn't in the gear data.
             if any("detail" in line.lower() for line in lines):
                 name = index.find_in_lines(lines) or ""
+            else:
+                # Not a Details screen: look for a stage info popup instead.
+                try:
+                    stage_lines = ocr_lines(capture_window(hwnd, cfg["stage_region"]))
+                except Exception:  # noqa: BLE001
+                    stage_lines = []
+                code, title = fleet.find_stage(stage_lines)
+                if code and code != last_stage:
+                    events.put(("stage", (code, title)))
+                last_stage = code
         if name is not None and name == pending and name != last:
             last = name
             events.put(("ship", name))
@@ -508,6 +521,8 @@ class Overlay:
                     self.dock_recent.delete(12, "end")
                 elif kind == "scan_note":
                     self.set_status(payload)
+                elif kind == "stage":
+                    self.show_stage(*payload)
                 elif kind == "ship" and payload:
                     self.tabs.select(0)
                     self.lookup(payload)
@@ -535,6 +550,9 @@ class Overlay:
             tk.Radiobutton(row, text=text, value=a, variable=self.armor, command=self.render_fleet,
                            indicatoron=False, bg="#2a2c36", fg=FG, selectcolor=ACCENT,
                            relief="flat", padx=6, pady=2).pack(side="left", padx=(4, 0))
+        self.stage_label = tk.Label(t, text="Tap a stage in the game, or pick content above.",
+                                    bg=BG, fg=FG, anchor="w", font=("Segoe UI", 10, "bold"))
+        self.stage_label.pack(fill="x", pady=(2, 0))
         self.only_mine = tk.BooleanVar(value=False)
         tk.Checkbutton(t, text="Only ships in my dock", variable=self.only_mine,
                        command=self.render_fleet, bg=BG, fg=FG, selectcolor="#2a2c36",
@@ -575,6 +593,22 @@ class Overlay:
         self.set_status("● = suggested fleet, the rest are backups. Picks use REGAL's rating "
                         "for this content, then damage against the chosen armor. "
                         "Click a ship to see its gear.")
+
+    def show_stage(self, code, title):
+        """A stage popup is on screen: plan a fleet for it."""
+        mob, boss, note = fleet.stage_content(code)
+        if not boss:
+            # Code unreadable (common for event stages): plan for an event boss.
+            mob, boss = "W14 Mob", "W14 Boss"
+            note = "Couldn't read the stage code; using Chapter 14 boss ratings as a guide."
+        label = next(lbl for k, lbl in fleet.CONTENTS if k == boss)
+        self.content.set(label)
+        self.stage_label.config(text="Stage {}{}".format(
+            code if code != "?" else "", ("  ·  " if code != "?" else "") + (title or "")))
+        self.tabs.select(1)
+        self.render_fleet()
+        if note:
+            self.set_status(note + " Pick the enemy armor above if you know it.")
 
     def open_gear(self, name):
         self.tabs.select(0)

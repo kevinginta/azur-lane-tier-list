@@ -177,6 +177,37 @@ def stage_content(stage):
         return "W14 Mob", "W14 Boss", "Rated for Chapter 14; earlier chapters are easier."
     if re.match(r"^\s*EX\b", stage or "", re.I):
         return "EX", "EX", None
-    if re.match(r"^\s*(SP|[ABCD])\s*-?\s*\d", stage or "", re.I):
+    if re.match(r"^\s*(SP\d*|[ABCD]\s*-?\s*\d)\s*$", stage or "", re.I):
         return "W14 Mob", "W14 Boss", "Event stage: using Chapter 14 ratings as a guide."
     return None, None, None
+
+
+STAGE_MARKERS = ("win condition", "loss condition", "proceed", "handover", "eliminate threat")
+
+
+def find_stage(lines):
+    """Stage code and title from a stage info popup, or (None, None).
+
+    The popup's title line reads like "D3 Onward, Together" or "15-4 ...".
+    Only trusted when popup words such as "Win conditions" are on screen,
+    because the chapter map shows many stage codes at once. Event stage codes
+    are drawn in a stylised font that OCR often misses, so the code may come
+    back as "?" with just the title.
+    """
+    low = " ".join(lines).lower()
+    if "win condition" not in low or not any(m in low for m in STAGE_MARKERS[1:]):
+        return None, None
+    for line in lines:
+        m = re.match(r"^\W*(\d{1,2}-\d|EX\d*|SP\d*|[A-D8]\d)\b\W*(.*)$", line.strip(), re.I)
+        if m:
+            code = m.group(1).upper()
+            if code[0] == "8" and "-" not in code and len(code) == 2:
+                code = "B" + code[1]  # OCR reads B as 8
+            return code, m.group(2).strip() or None
+    # No readable code: the title is the line just before "Eliminate Threat".
+    for i, line in enumerate(lines):
+        if "eliminate threat" in line.lower() and i > 0:
+            title = lines[i - 1].strip()
+            title = re.sub(r"^\S{1,2}\s+", "", title)  # drop the garbled code
+            return "?", title or None
+    return "?", None
