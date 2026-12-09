@@ -7,6 +7,14 @@ if not exist .venv (
   py -3 -m venv .venv || python -m venv .venv
   .venv\Scripts\python -m pip install -r requirements.txt
 )
+.venv\Scripts\python -c "import tkinter" 2>nul || (
+  echo.
+  echo Your Python install is missing Tcl/Tk, which the overlay needs for its window.
+  echo Install Python 3.11 or newer from python.org with the default options,
+  echo then delete the .venv folder here and run this file again.
+  pause
+  exit /b 1
+)
 set "LNK=%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\AL Gear Overlay.lnk"
 powershell -NoProfile -Command "$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:LNK); $s.TargetPath='%~dp0.venv\Scripts\pythonw.exe'; $s.Arguments='\"%~dp0al_overlay.py\" --background'; $s.WorkingDirectory='%~dp0'; $s.Description='Azur Lane gear overlay (Ctrl+Shift+G)'; $s.Save()"
 start "" .venv\Scripts\pythonw al_overlay.py --background

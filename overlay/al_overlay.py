@@ -449,7 +449,23 @@ class Overlay:
             tk.Label(row, text="  ".join(tags), bg=BG, fg=MUTED, font=("Segoe UI", 8)).pack(side="right")
 
 
+def setup_logging():
+    """pythonw has no console, so send output and crashes to a log file."""
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    log = open(os.path.join(CACHE_DIR, "overlay.log"), "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None or "pythonw" in os.path.basename(sys.executable).lower():
+        sys.stdout = sys.stderr = log
+    import traceback
+
+    def hook(*exc):
+        traceback.print_exception(*exc, file=log)
+    sys.excepthook = hook
+    tk.Tk.report_callback_exception = lambda self, *exc: hook(*exc)
+    print("--- overlay starting", sys.version, sys.argv)
+
+
 def main():
+    setup_logging()
     cfg = load_config()
     data, source = load_data(cfg.get("data_url") or DATA_URL)
     root = tk.Tk()
