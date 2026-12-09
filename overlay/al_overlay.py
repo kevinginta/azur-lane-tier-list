@@ -282,16 +282,12 @@ class Overlay:
         tk.Button(top, text="Read screen", command=self.read_screen, bg=ACCENT, fg="white",
                   relief="flat", padx=8).pack(side="left", padx=(6, 0))
 
-        modes = tk.Frame(root, bg=BG)
-        modes.pack(fill="x", padx=8)
-        labels = data.get("modeLabels", {})
-        for m in ("C", "L", "M", "H"):
-            tk.Radiobutton(modes, text=labels.get(m, m).replace(" armor", ""), value=m,
-                           variable=self.mode, command=self.render, indicatoron=False,
-                           bg="#2a2c36", fg=FG, selectcolor=ACCENT, relief="flat",
-                           padx=6, pady=2).pack(side="left", padx=(0, 4), pady=4)
-        self.variant_box = ttk.Combobox(modes, textvariable=self.variant, state="readonly", width=24)
-        self.variant_box.bind("<<ComboboxSelected>>", lambda e: self.render())
+        bar = tk.Frame(root, bg=BG)
+        bar.pack(fill="x", padx=8)
+        self.mode_frame = tk.Frame(bar, bg=BG)
+        self.mode_frame.pack(side="left")
+        self.variant_box = ttk.Combobox(bar, textvariable=self.variant, state="readonly", width=24)
+        self.variant_box.bind("<<ComboboxSelected>>", lambda e: self.show_ship())
 
         self.title = tk.Label(root, text="", bg=BG, fg=FG, font=("Segoe UI", 12, "bold"), anchor="w")
         self.title.pack(fill="x", padx=8)
@@ -364,6 +360,26 @@ class Overlay:
             self.variant_box.pack_forget()
         self.search.delete(0, "end")
         self.search.insert(0, base_name(names[0]))
+        self.show_ship()
+
+    def show_ship(self):
+        """Rebuild the gear-list buttons for this ship, then draw its gear."""
+        s = self.ship()
+        if not s:
+            return
+        for w in self.mode_frame.winfo_children():
+            w.destroy()
+        modes = list(s["modes"])
+        if self.mode.get() not in modes:
+            default = self.cfg["default_mode"]
+            self.mode.set(default if default in modes else
+                          next((m for m in modes if m.startswith(default)), modes[0]))
+        labels = self.data.get("modeLabels", {})
+        for m in modes:
+            tk.Radiobutton(self.mode_frame, text=labels.get(m, m).replace(" armor", ""), value=m,
+                           variable=self.mode, command=self.render, indicatoron=False,
+                           bg="#2a2c36", fg=FG, selectcolor=ACCENT, relief="flat",
+                           padx=6, pady=2).pack(side="left", padx=(0, 4), pady=4)
         self.render()
 
     def ship(self):
@@ -380,21 +396,17 @@ class Overlay:
             return
         self.title.config(text="{}  ·  {} {}".format(s["name"], s.get("faction") or "", s.get("hull") or ""))
         mode = self.mode.get()
-        ucid = s["modes"].get(mode) or s["modes"].get("C") or next(iter(s["modes"].values()))
-        used_mode = mode if mode in s["modes"] else next(k for k, v in s["modes"].items() if v == ucid)
+        ucid = s["modes"][mode]
         slots = list(self.data["usecases"].get(str(ucid), []))
         labels = list(s.get("slots") or [])
         if s.get("aug"):
-            aug_uc = s["aug"].get(mode) or next(iter(s["aug"].values()))
+            aug_uc = s["aug"].get(mode) or s["aug"].get("C") or next(iter(s["aug"].values()))
             slots += self.data["usecases"].get(str(aug_uc), [])
             labels += ["Augment"]
         for i, slot in enumerate(slots):
             label = labels[i] if i < len(labels) else "Slot {}".format(i + 1)
             self.render_slot(i + 1, label, slot)
-        note = ""
-        if used_mode != mode:
-            note = "REGAL has no separate list for this armor here; showing '{}'. ".format(used_mode)
-        self.set_status(note + "Tags: R = REGAL rank for this ship, B = Bilibili wiki rank "
+        self.set_status("Tags: R = REGAL rank for this ship, B = Bilibili wiki rank "
                         "for this slot type. Items both rank highly come first.")
 
     def render_slot(self, n, label, slot):

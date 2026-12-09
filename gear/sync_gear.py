@@ -35,6 +35,9 @@ REGAL = "https://azur-lane-regal.suchiguma.com/assets/"
 BWIKI_API = "https://wiki.biligame.com/blhx/api.php"
 BWIKI_TEMPLATE = "模板:推荐装备/子"
 ENWIKI_API = "https://azurlane.koumakan.jp/w/api.php"
+# Game data dump, used as a backup for CN names the EN wiki spells differently.
+GAME_CN_EQUIPS = ("https://raw.githubusercontent.com/AzurLaneTools/AzurLaneData/main/"
+                  "CN/sharecfgdata/equip_data_statistics.json")
 
 OUT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "gear.json")
 
@@ -55,7 +58,8 @@ EQUIP_TYPES = {
 
 MODE_LABELS = {
     "C": "Campaign (general)", "L": "Light armor", "M": "Medium armor",
-    "H": "Heavy armor",
+    "H": "Heavy armor", "C-AA": "Campaign (air-heavy)", "C-noAA": "Campaign (no air)",
+    "C-12-": "Campaign ch. 1-12", "C-13+": "Campaign ch. 13+",
 }
 
 UA = {"User-Agent": "azur-tier-list-gear-sync/1.0 (+github.com/kevinginta/azur-lane-tier-list)"}
@@ -79,7 +83,7 @@ def fetch_json(url, retries=3):
 def norm(s):
     """Loose key for comparing gear names across wikis."""
     s = unicodedata.normalize("NFKC", s or "")
-    return re.sub(r"[\s_\-·.]", "", s).lower()
+    return re.sub(r"[\s_\-·./]", "", s).lower()
 
 
 def norm_loose(s):
@@ -123,6 +127,28 @@ class CnIndex:
             self.exact.setdefault((norm(cn), tech), r)
             self.loose.setdefault((norm_loose(cn), tech), []).append(r)
             self.exact.setdefault((norm(cn), "*"), r)
+
+    def add_game_names(self, game):
+        """Add CN names from the game data dump for anything not already known."""
+        ids_by_name = {}
+        for key, v in game.items():
+            if not isinstance(v, dict) or not v.get("name"):
+                continue
+            try:
+                gid = int(v.get("id") or key)
+            except ValueError:
+                continue
+            ids_by_name.setdefault(norm(v["name"]), []).append(gid)
+        added = 0
+        for name, ids in ids_by_name.items():
+            if (name, "*") in self.exact:
+                continue
+            known = [i for i in ids if i in self.by_id]
+            gid = min(known or ids)
+            row = self.by_id.get(gid) or {"BaseID": gid, "Name": None, "Type": None}
+            self.exact[(name, "*")] = row
+            added += 1
+        return added
 
     def lookup(self, item):
         m = re.match(r"^(.*?)(T\d)$", item.strip())
@@ -183,15 +209,32 @@ def parse_bwiki_template(text, cn_index):
     return boxes, sorted(unmatched)
 
 
-def best_box(regal_ids, boxes):
+# Words in the wiki's list names that say which ships a list is for.
+HULL_WORDS = {
+    "DD": ["驱逐"], "DDG": ["驱逐"], "CL": ["轻巡"], "CA": ["重巡"], "CB": ["超巡"],
+    "BB": ["战列", "大炮"], "BC": ["战巡", "战列", "大炮"], "BBV": ["航战", "大炮"],
+    "BM": ["重炮"], "CV": ["航母"], "CVL": ["轻母", "轻航", "航母"], "AR": ["维修"],
+    "AE": ["运输"], "SS": ["潜艇"], "SSV": ["潜母", "潜艇"], "IXs": ["风帆"],
+    "IXv": ["风帆"], "IXm": ["风帆"],
+}
+SPECIAL_WORDS = ["潜艇", "潜母", "风帆", "运输", "维修", "重炮", "超巡"]
+
+
+def best_box(regal_ids, boxes, hull=None):
     """Pick the Bilibili wiki list that best matches a REGAL slot."""
     best, best_score = None, 0.0
     ids = set(regal_ids)
+    mine = HULL_WORDS.get(hull or "", [])
     for key, entries in boxes.items():
         hits = [rank for bid, rank in entries if bid in ids]
         if len(hits) < min(2, len(ids)):
             continue
         score = sum(1.0 / r for r in hits)
+        name = key.split("#")[0]
+        if any(w in name for w in mine):
+            score *= 1.5
+        elif any(w in name for w in SPECIAL_WORDS):
+            score *= 0.3
         if score > best_score:
             best, best_score = key, score
     return best
@@ -249,6 +292,10 @@ def main():
     en_rows = fetch_enwiki_equipment()
     cn_index = CnIndex(en_rows)
     print("  {} equipment rows".format(len(en_rows)))
+    try:
+        print("  + {} CN names from game data".format(cn_index.add_game_names(fetch_json(GAME_CN_EQUIPS))))
+    except Exception as e:  # noqa: BLE001 - optional source
+        print("  WARNING: game data unavailable ({})".format(e))
 
     print("Fetching Bilibili wiki recommendation lists ...")
     try:
@@ -265,7 +312,7 @@ def main():
     used_ids = set()
     usecases = {}
 
-    def build_usecase(ucid):
+    def build_usecase(ucid, hull):
         key = str(ucid)
         if key in usecases:
             return
@@ -278,7 +325,7 @@ def main():
                 if ids:
                     rows.append(ids)
             flat = [i for row in rows for i in row]
-            box = best_box(flat, boxes) if boxes else None
+            box = best_box(flat, boxes, hull) if boxes else None
             picks = combine(rows, boxes.get(box), cn_index.by_id, set())
             used_ids.update(p[0] for p in picks)
             slots.append({"p": picks, "bw": box})
@@ -291,7 +338,7 @@ def main():
             continue
         aug = gm["ship"].get(str(s.get("aug"))) or {}
         for ucid in list(gear.values()) + list(aug.values()):
-            build_usecase(ucid)
+            build_usecase(ucid, s.get("hull"))
         slot_types = []
         meta = gm.get("slotsMeta", {}).get(str(s.get("slots")), [])
         for sm in meta:
