@@ -235,8 +235,9 @@ def best_box(regal_ids, boxes, hull=None, slot_no=None):
     def hits(entries):
         return [rank for bid, rank in entries if bid in ids]
 
+    own = {k: v for k, v in boxes.items()
+           if hits(v) and any(w in k.split("#")[0] for w in mine)}
     usable = {k: v for k, v in boxes.items() if len(hits(v)) >= min(2, len(ids))}
-    own = {k: v for k, v in usable.items() if any(w in k.split("#")[0] for w in mine)}
     if own:
         usable = own
     else:
