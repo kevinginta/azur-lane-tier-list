@@ -535,7 +535,7 @@ class Overlay:
             tk.Radiobutton(row, text=text, value=a, variable=self.armor, command=self.render_fleet,
                            indicatoron=False, bg="#2a2c36", fg=FG, selectcolor=ACCENT,
                            relief="flat", padx=6, pady=2).pack(side="left", padx=(4, 0))
-        self.only_mine = tk.BooleanVar(value=True)
+        self.only_mine = tk.BooleanVar(value=False)
         tk.Checkbutton(t, text="Only ships in my dock", variable=self.only_mine,
                        command=self.render_fleet, bg=BG, fg=FG, selectcolor="#2a2c36",
                        activebackground=BG, activeforeground=FG, anchor="w").pack(fill="x")
