@@ -14,6 +14,14 @@ emulator.
 2. Double-click `run.bat`. The first run creates a `.venv` folder and
    installs the packages in `requirements.txt`. After that it starts right away.
 
+### Start it with just the hotkey
+
+Double-click `install_autostart.bat` once. It starts the overlay hidden now
+and every time you sign in to Windows. After that, press **Ctrl+Shift+G** in
+Azur Lane and the window pops up with that ship's gear. Close it or press
+Esc to hide it again. Use **Quit** to stop it, and
+`uninstall_autostart.bat` to stop it from starting with Windows.
+
 Windows' text recognition needs an English language pack, which most
 English Windows installs already have.
 

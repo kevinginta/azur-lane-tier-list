@@ -255,8 +255,9 @@ def hotkey_thread(spec, events):
 # ----------------------------------------------------------------- UI ----
 
 class Overlay:
-    def __init__(self, root, cfg, data, source):
+    def __init__(self, root, cfg, data, source, background=False):
         self.root, self.cfg, self.data = root, cfg, data
+        self.background = background
         self.index = ShipIndex(data)
         self.equips = data["equips"]
         self.mode = tk.StringVar(value=cfg["default_mode"])
@@ -281,6 +282,13 @@ class Overlay:
         self.search.bind("<Return>", lambda e: self.lookup(self.search.get()))
         tk.Button(top, text="Read screen", command=self.read_screen, bg=ACCENT, fg="white",
                   relief="flat", padx=8).pack(side="left", padx=(6, 0))
+        if background:
+            # Closing just hides the window; the hotkey brings it back.
+            tk.Button(top, text="Quit", command=root.destroy, bg="#2a2c36", fg=FG,
+                      relief="flat", padx=6).pack(side="left", padx=(6, 0))
+            root.protocol("WM_DELETE_WINDOW", root.withdraw)
+            root.bind("<Escape>", lambda e: root.withdraw())
+            root.withdraw()
 
         bar = tk.Frame(root, bg=BG)
         bar.pack(fill="x", padx=8)
@@ -313,12 +321,19 @@ class Overlay:
             while True:
                 kind, payload = self.events.get_nowait()
                 if kind == "hotkey":
+                    self.show_window()
                     self.read_screen()
                 elif kind == "error":
+                    self.show_window()
                     self.set_status(payload)
         except queue.Empty:
             pass
         self.root.after(100, self.poll)
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.attributes("-topmost", True)
+        self.root.lift()
 
     def read_screen(self):
         if sys.platform != "win32":
@@ -438,7 +453,7 @@ def main():
     cfg = load_config()
     data, source = load_data(cfg.get("data_url") or DATA_URL)
     root = tk.Tk()
-    Overlay(root, cfg, data, source)
+    Overlay(root, cfg, data, source, background="--background" in sys.argv)
     root.mainloop()
 
 
