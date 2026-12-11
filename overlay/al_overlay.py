@@ -482,6 +482,54 @@ def dock_scan_thread(cfg, matcher, events, stop):
 
 # ----------------------------------------------------------------- UI ----
 
+class ScrollFrame(tk.Frame):
+    """A frame that grows with its content up to max_height, then scrolls.
+    Put widgets in .inner. The scrollbar only shows when it's needed."""
+
+    def __init__(self, parent, max_height):
+        super().__init__(parent, bg=BG)
+        self.max_height = max_height
+        self.canvas = tk.Canvas(self, bg=BG, highlightthickness=0, bd=0)
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.bar.set)
+        self.inner = tk.Frame(self.canvas, bg=BG)
+        self.item = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.grid(row=0, column=0, sticky="nsew")
+        self.bar.grid(row=0, column=1, sticky="ns")
+        self.bar.grid_remove()
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.inner.bind("<Configure>", lambda e: self._content_changed())
+        self.canvas.bind("<Configure>", self._canvas_changed)
+
+    def _content_changed(self):
+        w, h = self.inner.winfo_reqwidth(), self.inner.winfo_reqheight()
+        self.canvas.configure(scrollregion=(0, 0, w, h), width=w,
+                              height=min(h, self.max_height))
+        self.after_idle(self._update_bar)
+
+    def _canvas_changed(self, e):
+        self.canvas.itemconfigure(self.item, width=e.width)
+        self._update_bar()
+
+    def _update_bar(self):
+        if self.needs_scroll():
+            self.bar.grid()
+        else:
+            self.bar.grid_remove()
+            self.canvas.yview_moveto(0)
+
+    def needs_scroll(self):
+        return self.inner.winfo_reqheight() > self.canvas.winfo_height() + 1
+
+    def scroll(self, units):
+        if self.needs_scroll():
+            self.canvas.yview_scroll(units, "units")
+
+    def to_top(self):
+        self.canvas.yview_moveto(0)
+
+
 class Overlay:
     def __init__(self, root, cfg, data, source, background=False):
         self.root, self.cfg, self.data = root, cfg, data
@@ -526,12 +574,18 @@ class Overlay:
         style.map("TNotebook.Tab", background=[("selected", ACCENT)])
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=8)
-        gear_tab = tk.Frame(self.tabs, bg=BG)
-        self.fleet_tab = tk.Frame(self.tabs, bg=BG)
-        self.dock_tab = tk.Frame(self.tabs, bg=BG)
-        self.tabs.add(gear_tab, text="Gear")
-        self.tabs.add(self.fleet_tab, text="Fleet")
-        self.tabs.add(self.dock_tab, text="My dock")
+        # Each tab scrolls (wheel or scrollbar) once it's taller than most
+        # of the screen.
+        max_h = max(240, int(root.winfo_screenheight() * 0.7) - 120)
+        self.scrollers = [ScrollFrame(self.tabs, max_h) for _ in range(3)]
+        gear_tab = self.scrollers[0].inner
+        self.fleet_tab = self.scrollers[1].inner
+        self.dock_tab = self.scrollers[2].inner
+        for sf, text in zip(self.scrollers, ("Gear", "Fleet", "My dock")):
+            self.tabs.add(sf, text=text)
+        root.bind_all("<MouseWheel>", self.on_wheel)  # Windows and macOS
+        root.bind_all("<Button-4>", lambda e: self.on_wheel(e, -1))  # Linux
+        root.bind_all("<Button-5>", lambda e: self.on_wheel(e, 1))
 
         self.owned = fleet.OwnedShips(OWNED_PATH)
         self.matcher = fleet.DockMatcher([s["name"] for s in data["ships"]])
@@ -572,6 +626,19 @@ class Overlay:
 
     def set_status(self, text):
         self.status.config(text=text)
+
+    def on_wheel(self, event, units=None):
+        """Scroll the open tab when the mouse wheel turns over this window.
+        Lists and dropdowns scroll themselves, and other windows are left alone."""
+        w = event.widget
+        if not isinstance(w, tk.Misc) or w.winfo_toplevel() is not self.root:
+            return
+        if isinstance(w, (tk.Listbox, ttk.Combobox)):
+            return
+        if units is None:
+            units = -1 if event.delta > 0 else 1
+            units *= max(1, abs(event.delta) // 120) * 2
+        self.scrollers[self.tabs.index("current")].scroll(units)
 
     def poll(self):
         try:
@@ -959,6 +1026,7 @@ class Overlay:
     def render(self):
         for w in self.body.winfo_children():
             w.destroy()
+        self.scrollers[0].to_top()
         s = self.ship()
         if not s:
             return
